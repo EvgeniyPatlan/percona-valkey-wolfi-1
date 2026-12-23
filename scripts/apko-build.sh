@@ -75,6 +75,11 @@ apk_repo=$(rel "${APK_REPO:-$OUT/repo}")
 cache=$(rel "${APKO_CACHE:-$OUT/apko-cache}")
 APK_PUBKEY=$(rel "$APK_PUBKEY")
 registry=${REGISTRY:-localhost:5003}
+# the image's architectures, comma-separated, each once (default: ARCH). Several make one multi-arch image (an index
+# of one image per architecture, from <apk repo>/<arch>/), and the lock file pins the packages of each.
+archs=${IMAGE_ARCHS-$ARCH}
+[[ $archs =~ ^(x86_64|aarch64)(,(x86_64|aarch64))?$ && $archs != x86_64,x86_64 && $archs != aarch64,aarch64 ]] ||
+  die "bad IMAGE_ARCHS '$archs' (x86_64 and/or aarch64, comma-separated, each once)"
 [[ -r $tmpl ]] || die "no image template: $tmpl"
 [[ -r $APK_PUBKEY ]] || die "public key not found: $APK_PUBKEY (run make keys)"
 [[ -d $apk_repo ]] || die "apk repo not found: $apk_repo (build the packages first)"
@@ -112,7 +117,7 @@ done
 run_apko() {
   tool apko -u "$(id -u):$(id -g)" -e HOME=/tmp -e "SOURCE_DATE_EPOCH=$epoch" "${mounts[@]}" "$@"
 }
-common=(--arch "$ARCH" --repository-append "$apk_repo" --keyring-append "$APK_PUBKEY" --cache-dir "$cache")
+common=(--arch "$archs" --repository-append "$apk_repo" --keyring-append "$APK_PUBKEY" --cache-dir "$cache")
 
 if [[ ! -f $lock && ${RELEASE:-} == 1 && ${RELOCK:-} != 1 ]]; then
   die "RELEASE=1: no committed lock file $lock (create it with RELOCK=1 / make images-lock and commit it)"

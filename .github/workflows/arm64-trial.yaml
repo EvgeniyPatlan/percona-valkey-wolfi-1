@@ -1,9 +1,11 @@
 name: arm64 trial
 
-# Trial build of one series for aarch64 on GitHub's arm64 runners: the packages (melange), the images (apko, locked
-# anew for aarch64, nothing committed) and the image suites against the official arm64 images. Signed with throwaway
-# keys made in the run; nothing is pushed anywhere. The server and the modules build in separate jobs (a job may run
-# for 6 hours at most), joined through artifacts; the last job re-indexes the apk repository and builds the images.
+# Trial of a multi-arch build of one series on GitHub's runners: the packages for x86_64 and aarch64 (melange, each on
+# its own architecture), then one multi-arch image per name (apko, locked anew for both architectures, nothing
+# committed), and the image suites against the official images on both architectures. The aarch64 runner rebuilds
+# the images from the same apks and lock files: the digests must be the x86_64 runner's. Signed with throwaway keys
+# made in the run; nothing is pushed anywhere. Jobs are split because one may run for 6 hours at most; they share the
+# apks through artifacts, and every job that adds apks signs a new index over them (scripts/reindex-repo.sh).
 
 on:
   push:
@@ -25,16 +27,37 @@ concurrency:
 
 env:
   SERIES: ${{ inputs.series || '9.2' }}
-  ARCH: aarch64
   KEY_DIR: /tmp/valkey-wolfi-keys
   MIN_GB: '5'
   COSIGN_PASSWORD: ''
 
 jobs:
+  keys:
+    name: Throwaway keys
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make keys
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: keys
+          path: ${{ env.KEY_DIR }}
+          retention-days: 1
+
   server:
-    name: Server and docker scripts
-    runs-on: ubuntu-24.04-arm
+    name: Server and docker scripts (${{ matrix.arch }})
+    needs: keys
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,42 +66,43 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost || true
           df -h .
-      - name: Throwaway keys
-        run: make keys
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: keys
+          path: ${{ env.KEY_DIR }}
       - name: Sources
         run: make sources git-mirrors
       - name: Build percona-valkey and percona-valkey-docker-scripts
         run: make pkg-percona-valkey pkg-percona-valkey-docker-scripts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: keys
-          path: ${{ env.KEY_DIR }}
-          retention-days: 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: apks-server
-          path: out/${{ env.SERIES }}/repo/aarch64/*.apk
+          name: apks-server-${{ matrix.arch }}
+          path: out/${{ env.SERIES }}/repo/${{ matrix.arch }}/*.apk
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: logs-server
+          name: logs-server-${{ matrix.arch }}
           path: out/${{ env.SERIES }}/logs
           retention-days: 7
 
   modules:
-    name: Modules (${{ matrix.group }})
+    name: Modules (${{ matrix.group }}, ${{ matrix.arch }})
     needs: server
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, aarch64]
+        group: [search, json-bloom-ldap-audit]
         include:
           - group: search
             packages: percona-valkey-search
           - group: json-bloom-ldap-audit
             packages: percona-valkey-json percona-valkey-bloom percona-valkey-ldap percona-valkey-audit
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,8 +117,8 @@ jobs:
           path: ${{ env.KEY_DIR }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: apks-server
-          path: out/${{ env.SERIES }}/repo/aarch64
+          name: apks-server-${{ matrix.arch }}
+          path: out/${{ env.SERIES }}/repo/${{ matrix.arch }}
       - name: Index the server packages
         run: scripts/reindex-repo.sh
       - name: Sources
@@ -105,21 +129,27 @@ jobs:
         run: for p in $PACKAGES; do make "pkg-$p"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: apks-${{ matrix.group }}
-          path: out/${{ env.SERIES }}/repo/aarch64/*.apk
+          name: apks-${{ matrix.group }}-${{ matrix.arch }}
+          path: out/${{ env.SERIES }}/repo/${{ matrix.arch }}/*.apk
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: logs-${{ matrix.group }}
+          name: logs-${{ matrix.group }}-${{ matrix.arch }}
           path: out/${{ env.SERIES }}/logs
           retention-days: 7
 
-  images:
-    name: Bundle, images and image suites
+  bundle:
+    name: Bundle package (${{ matrix.arch }})
     needs: modules
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 240
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,28 +160,90 @@ jobs:
           path: ${{ env.KEY_DIR }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: apks-*
+          pattern: apks-*-${{ matrix.arch }}
           merge-multiple: true
-          path: out/${{ env.SERIES }}/repo/aarch64
+          path: out/${{ env.SERIES }}/repo/${{ matrix.arch }}
       - name: Index every package
         run: scripts/reindex-repo.sh
       - name: Sources
         run: make sources
       - name: Build percona-valkey-bundle
         run: make pkg-percona-valkey-bundle
-      - name: Images (locked for aarch64)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apks-bundle-${{ matrix.arch }}
+          path: out/${{ env.SERIES }}/repo/${{ matrix.arch }}/percona-valkey-bundle-*.apk
+          retention-days: 3
+
+  images:
+    name: Multi-arch images, suites on ${{ matrix.arch }}
+    needs: bundle
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    env:
+      IMAGE_ARCHS: x86_64,aarch64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: keys
+          path: ${{ env.KEY_DIR }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: apks-*-x86_64
+          merge-multiple: true
+          path: out/${{ env.SERIES }}/repo/x86_64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: apks-*-aarch64
+          merge-multiple: true
+          path: out/${{ env.SERIES }}/repo/aarch64
+      - name: Index both architectures
+        run: ARCH=x86_64 scripts/reindex-repo.sh && ARCH=aarch64 scripts/reindex-repo.sh
+      - name: Images for both architectures (locked anew, the same on both runners)
         run: make registry-up images-lock
-      - name: Image suites
+      - name: Image suites (${{ matrix.arch }})
         run: make test-valkey test-bundle
+      - name: Digests and lock files
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          cp out/"$SERIES"/results/*.digest series/"$SERIES"/images/*.lock.json "$RUNNER_TEMP/result/" || true
+          for f in "$RUNNER_TEMP"/result/*.digest; do echo "$(basename "$f" .digest) $(cat "$f")"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: aarch64-lock-files
-          path: series/${{ env.SERIES }}/images/*.lock.json
+          name: images-${{ matrix.arch }}
+          path: ${{ runner.temp }}/result
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: logs-images
+          name: logs-images-${{ matrix.arch }}
           path: out/${{ env.SERIES }}/logs
           retention-days: 7
+
+  same:
+    name: Both runners built the same images
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: images-*
+          path: result
+      - name: Compare digests and lock files
+        run: |
+          rc=0
+          for f in result/images-x86_64/*; do
+            g=result/images-aarch64/$(basename "$f")
+            if cmp -s "$f" "$g"; then echo "same: $(basename "$f")"; else echo "DIFFERENT: $(basename "$f")"; rc=1; fi
+          done
+          exit "$rc"

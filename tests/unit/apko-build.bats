@@ -63,6 +63,25 @@ STUB
   grep -E -- ' build .*/image\.tar' "$TMP/calls"
 }
 
+@test "architectures: IMAGE_ARCHS for lock, build and publish (default ARCH); an unknown one is refused" {
+  IMAGE_ARCHS=x86_64,aarch64 run "$ROOT/scripts/apko-build.sh" percona-valkey
+  [ "$status" -eq 0 ]
+  for verb in lock build publish; do
+    grep -E -- " $verb .*--arch x86_64,aarch64( |$)" "$TMP/calls"
+  done
+  : > "$TMP/calls"
+  ARCH=aarch64 RELOCK=1 run "$ROOT/scripts/apko-build.sh" percona-valkey
+  [ "$status" -eq 0 ]
+  for verb in lock build publish; do
+    grep -E -- " $verb .*--arch aarch64( |$)" "$TMP/calls"
+  done
+  for bad in arm64 x86_64,arm64 'x86_64 aarch64' x86_64,x86_64 ''; do
+    IMAGE_ARCHS=$bad run "$ROOT/scripts/apko-build.sh" percona-valkey
+    [ "$status" -ne 0 ]
+    [[ $output == *"bad IMAGE_ARCHS"* ]]
+  done
+}
+
 @test "digest of the published index (not the per-arch image) is written to the results dir" {
   run "$ROOT/scripts/apko-build.sh" percona-valkey
   [ "$status" -eq 0 ]

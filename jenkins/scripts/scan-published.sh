@@ -3,7 +3,8 @@
 # in the registry (the list: published-<org>.tsv, see read_published in lib.sh), each with its OpenVEX document
 # ($SERIES_DIR/vex/<image>.openvex.json). Exit 1 when trivy reports, for any image, a finding at TRIVY_SEVERITY
 # that the VEX document does not cover (or cannot scan it); every image is scanned either way.
-# Reports: $RESULTS_DIR/published-cve-<image>-trivy.json.
+# Reports: $RESULTS_DIR/published-cve-<image>-trivy.json; a multi-arch image ($RESULTS_DIR/<image>.platforms, from
+# apko-build.sh) is scanned once per architecture: published-cve-<image>-<amd64|arm64>-trivy.json.
 # Env: TRIVY_SEVERITY (default every severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL), RESULTS_DIR ($OUT/results),
 #      SCAN_CACHE (out/cache), DOCKER_USER + DOCKER_PASS (optional registry login, against pull limits).
 set -euo pipefail
@@ -37,15 +38,26 @@ run=(--user "$(id -u):$(id -g)" -e HOME=/tmp -e DOCKER_CONFIG=/docker-config -v 
 
 rc=0
 while IFS=$'\t' read -r -u 3 image repo digest _; do
-  out=$results/published-cve-$image-trivy.json
-  log_info "trivy ($severity): $repo@$digest (vex $SERIES_DIR/vex/$image.openvex.json)"
-  if tool trivy "${run[@]}" -- image --config "" --ignorefile "" --cache-dir "$cache/trivy" \
-    --severity "$severity" --exit-code 1 --vex "$vexdir/$image.openvex.json" --format json --output "$out" \
-    "$repo@$digest"; then
-    log_info "$image: no CVE findings"
-  else
-    log_warn "$image: CVE findings (or scan error), see $out"
-    python3 -I - "$out" <<'PY' || true
+  # a multi-arch image (<results>/<image>.platforms): one scan per architecture, reports named after it
+  plines=$(image_platforms "$results" "$image") || exit 1
+  platforms=("")
+  [[ -z $plines ]] || mapfile -t platforms <<< "$plines"
+  for pl in "${platforms[@]}"; do
+    platform=${pl%% *} plat=() tag=$image label=$image
+    if [[ -n $platform ]]; then
+      plat=(--platform "$platform")
+      label="$image ($platform)"
+      ((${#platforms[@]} == 1)) || tag=$image-${platform#*/}
+    fi
+    out=$results/published-cve-$tag-trivy.json
+    log_info "trivy ($severity): $repo@$digest ${platform:-}(vex $SERIES_DIR/vex/$image.openvex.json)"
+    if tool trivy "${run[@]}" -- image --config "" --ignorefile "" --cache-dir "$cache/trivy" "${plat[@]}" \
+      --severity "$severity" --exit-code 1 --vex "$vexdir/$image.openvex.json" --format json --output "$out" \
+      "$repo@$digest"; then
+      log_info "$label: no CVE findings"
+    else
+      log_warn "$label: CVE findings (or scan error), see $out"
+      python3 -I - "$out" <<'PY' || true
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -55,8 +67,9 @@ for r in d.get("Results") or []:
     for v in r.get("Vulnerabilities") or []:
         print(f'  {v.get("Severity")} {v.get("VulnerabilityID")} {v.get("PkgName")} {v.get("InstalledVersion")} -> {v.get("FixedVersion") or "no fix"}')
 PY
-    rc=1
-  fi
+      rc=1
+    fi
+  done
 done 3<<< "$lines"
 ((rc == 0)) || die "CVE findings in the published images"
 log_info "published images: no CVE findings at $severity"

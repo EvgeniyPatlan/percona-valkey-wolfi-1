@@ -3,6 +3,8 @@
 # sign:   cosign sign + cosign attest --type spdxjson (the apko SBOM) of the published index digest
 #         (out/results/<name>.digest, $REGISTRY/<repo>@<digest>), key $KEY_DIR/cosign.key (COSIGN_PASSWORD from env).
 # verify: cosign verify + verify-attestation with $KEY_DIR/cosign.pub.
+# A multi-arch image (<name>.platforms in the results dir, from apko-build.sh): the signature is recursive, and the
+# image of each architecture is attested with its own SBOM (sbom-<x86_64|aarch64>.spdx.json) and verified as well.
 # Plain-HTTP local registry: --allow-http-registry. No transparency log: an empty signing config
 # (keys/cosign-signing-config.json) stops cosign 3 from uploading to the public Rekor; verify ignores the tlog.
 set -euo pipefail
@@ -28,6 +30,8 @@ digest_file=${RESULTS_DIR:-$OUT/results}/$name.digest
 digest=$(head -n1 "$digest_file")
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die "bad digest in $digest_file"
 ref=$registry/$repo@$digest
+# the images of a multi-arch index (apko-build.sh wrote them at publish): each is signed and attested as well
+plines=$(image_platforms "${RESULTS_DIR:-$OUT/results}" "$name") || exit 1
 
 [[ -d $KEY_DIR ]] || die "no key dir $KEY_DIR (make keys)"
 KEY_DIR=$(cd "$KEY_DIR" && pwd)
@@ -44,6 +48,17 @@ fi
 if [[ $mode == sign ]]; then
   [[ -r $KEY_DIR/cosign.key ]] || die "no cosign key: $KEY_DIR/cosign.key (make keys)"
   sbom_dir=${OUT_IMAGES:-$OUT/images}/$name
+  # predicate <sbom file>: its path as the container sees it (inside the repo: relative to /work, else mounted)
+  predicate() {
+    [[ -s $1 ]] || die "no SBOM $1"
+    local f
+    f=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+    if [[ $f == "$PWD"/* ]]; then
+      echo "${f#"$PWD"/}"
+    else
+      echo "$f"
+    fi
+  }
   sbom=$sbom_dir/sbom-index.spdx.json
   if [[ ! -s $sbom ]]; then
     shopt -s nullglob
@@ -52,29 +67,41 @@ if [[ $mode == sign ]]; then
     ((${#cands[@]} == 1)) || die "no unique SBOM in $sbom_dir (expected sbom-index.spdx.json)"
     sbom=${cands[0]}
   fi
-  sbom=$(cd "$(dirname "$sbom")" && pwd)/$(basename "$sbom")
-  # The container sees the repo at /work (its working dir): a path inside the repo is passed relative to it, any
-  # other dir is mounted at its own path.
-  if [[ $sbom == "$PWD"/* ]]; then
-    sbom=${sbom#"$PWD"/}
-  else
-    cosign+=(-v "$(dirname "$sbom"):$(dirname "$sbom"):ro")
+  sbom=$(predicate "$sbom")
+  children=()
+  if [[ -n $plines ]]; then
+    while read -r p d; do
+      children+=("$d" "$(predicate "$sbom_dir/sbom-$(apk_arch "$p").spdx.json")")
+    done <<< "$plines"
   fi
+  [[ $sbom == /* ]] && cosign+=(-v "$(dirname "$sbom"):$(dirname "$sbom"):ro")
   cosign+=(-v "$KEY_DIR/cosign.key:/keys/cosign.key:ro")
   common=(--key /keys/cosign.key --allow-http-registry --yes --signing-config keys/cosign-signing-config.json)
-  log_info "signing $ref"
-  "${cosign[@]}" -- sign "${common[@]}" "$ref"
+  recursive=()
+  ((${#children[@]} == 0)) || recursive=(--recursive)
+  log_info "signing $ref${recursive:+ and the image of each architecture}"
+  "${cosign[@]}" -- sign "${common[@]}" "${recursive[@]}" "$ref"
   log_info "attesting SBOM $sbom"
   "${cosign[@]}" -- attest "${common[@]}" --type spdxjson --predicate "$sbom" "$ref"
+  for ((i = 0; i < ${#children[@]}; i += 2)); do
+    log_info "attesting SBOM ${children[i + 1]} on $registry/$repo@${children[i]}"
+    "${cosign[@]}" -- attest "${common[@]}" --type spdxjson --predicate "${children[i + 1]}" "$registry/$repo@${children[i]}"
+  done
   log_info "signed $name: $ref"
 else
   [[ -r $KEY_DIR/cosign.pub ]] || die "no cosign public key: $KEY_DIR/cosign.pub"
   cosign+=(-v "$KEY_DIR/cosign.pub:/keys/cosign.pub:ro")
   common=(--key /keys/cosign.pub --allow-http-registry --insecure-ignore-tlog)
-  rc=0
-  log_info "verifying $ref"
-  "${cosign[@]}" -- verify "${common[@]}" "$ref" || rc=1
-  "${cosign[@]}" -- verify-attestation "${common[@]}" --type spdxjson "$ref" >/dev/null || rc=1
-  if ((rc)); then die "verification FAILED for $ref"; fi
+  refs=("$ref")
+  if [[ -n $plines ]]; then
+    while read -r _ d; do refs+=("$registry/$repo@$d"); done <<< "$plines"
+  fi
+  for r in "${refs[@]}"; do
+    rc=0
+    log_info "verifying $r"
+    "${cosign[@]}" -- verify "${common[@]}" "$r" || rc=1
+    "${cosign[@]}" -- verify-attestation "${common[@]}" --type spdxjson "$r" >/dev/null || rc=1
+    if ((rc)); then die "verification FAILED for $r"; fi
+  done
   log_info "verified $name: signature and SBOM attestation"
 fi

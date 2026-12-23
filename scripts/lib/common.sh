@@ -111,3 +111,24 @@ build_commit() {
   fi
   printf '%s\n' "$c"
 }
+
+# image_platforms <results-dir> <image>: the images of a published index, one "<os>/<arch> <digest>" line each, from
+# <results-dir>/<image>.platforms (written by apko-build.sh at publish); nothing when that file does not exist.
+# Dies on a line that is not linux/amd64 or linux/arm64 with a sha256 digest.
+image_platforms() {
+  local f=$1/$2.platforms p d
+  [[ -f $f ]] || return 0
+  while read -r p d; do
+    [[ $p =~ ^linux/(amd64|arm64)$ && $d =~ ^sha256:[0-9a-f]{64}$ ]] || die "bad line in $f: '$p $d'"
+    printf '%s %s\n' "$p" "$d"
+  done < "$f"
+}
+
+# apk_arch <os/arch>: the apk architecture of a platform (linux/amd64 -> x86_64, linux/arm64 -> aarch64)
+apk_arch() {
+  case $1 in
+    linux/amd64) echo x86_64 ;;
+    linux/arm64) echo aarch64 ;;
+    *) die "no apk architecture for platform '$1'" ;;
+  esac
+}

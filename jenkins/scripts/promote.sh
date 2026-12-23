@@ -42,7 +42,7 @@ TOOL_RUN=(--user "$(id -u):$(id -g)" -e HOME=/tmp --network host -v "$cfg:/tmp/.
 
 # all sources first: a failed verification leaves the destination untouched
 while IFS=$'\t' read -r -u 3 image src digest _; do
-  verify_signed "$src@$digest"
+  verify_signed_all "$results" "$image" "$src" "$digest"
   log_info "$image: $src@$digest verified"
 done 3<<< "$lines"
 
@@ -55,7 +55,7 @@ while IFS=$'\t' read -r -u 3 image src digest tags; do
     got=$(ci_tool oras "${TOOL_RUN[@]}" -- resolve "$target:$t")
     [[ $got == "$digest" ]] || die "$target:$t resolves to $got, expected $digest"
   done
-  verify_signed "$target@$digest"
+  verify_signed_all "$results" "$image" "$target" "$digest"
   printf '%s\t%s\t%s\t%s\n' "$image" "$target" "$digest" "$tags" >> "$list"
   log_info "$image: promoted and verified $target@$digest"
 done 3<<< "$lines"

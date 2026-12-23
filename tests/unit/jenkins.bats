@@ -98,6 +98,26 @@ S
   [[ $output == *COSIGN_PUB* ]]
 }
 
+
+# mk_platforms <image>: <results>/<image>.platforms of a multi-arch image (amd64 digest d..., arm64 digest e...)
+mk_platforms() {
+  AMD=sha256:$(printf 'd%.0s' {1..64}) ARM=sha256:$(printf 'e%.0s' {1..64})
+  printf 'linux/amd64 %s\nlinux/arm64 %s\n' "$AMD" "$ARM" > "$RESULTS_DIR/$1.platforms"
+}
+
+@test "publish: a multi-arch image: the image of each architecture is verified on both sides too" {
+  mk_results percona-valkey-bundle
+  mk_platforms percona-valkey-bundle
+  run "$ROOT/jenkins/scripts/publish.sh" percona -wolfi percona-valkey-bundle
+  [ "$status" -eq 0 ]
+  for d in "$AMD" "$ARM"; do
+    grep -q " verify --key .*localhost:5003/percona-valkey-bundle@$d" "$DOCKER_LOG"
+    grep -q " verify-attestation .*docker.io/percona/valkey-bundle@$d" "$DOCKER_LOG"
+  done
+  FAIL_ON="docker.io/percona/valkey-bundle@$ARM" run "$ROOT/jenkins/scripts/publish.sh" percona -wolfi percona-valkey-bundle
+  [ "$status" -ne 0 ]
+}
+
 @test "publish: only the tags of the digest, suffixed; verify the source, copy, resolve, verify the target" {
   mk_results percona-valkey-bundle
   run "$ROOT/jenkins/scripts/publish.sh" percona -wolfi percona-valkey-bundle
@@ -201,6 +221,20 @@ mk_published() { # <org> <image...>: a published-<org>.tsv as publish.sh writes 
   grep ' image ' "$DOCKER_LOG" | tail -n1 | grep -q -- '--severity HIGH,CRITICAL '
 }
 
+@test "scan-published: a multi-arch image is scanned per platform, reports per architecture" {
+  mk_published perconalab percona-valkey
+  mk_platforms percona-valkey
+  run "$ROOT/jenkins/scripts/scan-published.sh" "$TSV"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c ' image ' "$DOCKER_LOG")" -eq 2 ]
+  grep ' image ' "$DOCKER_LOG" | grep -q -- "--platform linux/amd64 "
+  grep ' image ' "$DOCKER_LOG" | grep -q -- "--platform linux/arm64 "
+  grep -q -- "--output $RESULTS_DIR/published-cve-percona-valkey-arm64-trivy.json" "$DOCKER_LOG"
+  FAIL_ON="--platform linux/arm64" run "$ROOT/jenkins/scripts/scan-published.sh" "$TSV"
+  [ "$status" -ne 0 ]
+  [[ $output == *"percona-valkey (linux/arm64): CVE findings"* ]]
+}
+
 @test "scan-published: a finding fails the scan, every image is still scanned" {
   mk_published perconalab percona-valkey percona-valkey-bundle
   FAIL_ON="/valkey@" run "$ROOT/jenkins/scripts/scan-published.sh" "$TSV"
@@ -251,6 +285,19 @@ mk_published() { # <org> <image...>: a published-<org>.tsv as publish.sh writes 
   grep -q " verify-attestation --type spdxjson .*docker.io/percona/valkey-bundle@$DIGEST" "$DOCKER_LOG"
   printf -v want 'percona-valkey-bundle\tdocker.io/percona/valkey-bundle\t%s\t9.1-wolfi,9.1.3-wolfi' "$DIGEST"
   [ "$(cat "$RESULTS_DIR/published-percona.tsv")" = "$want" ]
+}
+
+@test "promote: a multi-arch image: the image of each architecture is verified on both sides too" {
+  mk_published perconalab percona-valkey-bundle
+  mk_platforms percona-valkey-bundle
+  export COSIGN_PUB=$BATS_TEST_TMPDIR/cosign.pub
+  echo PUB > "$COSIGN_PUB"
+  run "$ROOT/jenkins/scripts/promote.sh" "$TSV" percona
+  [ "$status" -eq 0 ]
+  for d in "$AMD" "$ARM"; do
+    grep -q " verify --key .*docker.io/perconalab/valkey-bundle@$d" "$DOCKER_LOG"
+    grep -q " verify-attestation .*docker.io/percona/valkey-bundle@$d" "$DOCKER_LOG"
+  done
 }
 
 @test "promote: nothing is copied when the source does not verify; a moved tag fails" {

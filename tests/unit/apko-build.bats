@@ -15,12 +15,18 @@ setup() {
     (cd "$d/root" && eval "$2")
     tar -C "$d/root" -czf "$d/layer.tar.gz" .
     printf '[{"Config":"sha256:c","RepoTags":["x"],"Layers":["layer.tar.gz"]}]' > "$d/manifest.json"
-    tar -C "$d" -cf "$TMP/$1.tar" manifest.json layer.tar.gz
+    # the OCI index of the tarball: one image per architecture (INDEX_PLATFORMS: "<arch>=<digest> ...")
+    python3 -I -c 'import json, sys
+ms = [{"digest": d, "platform": {"os": "linux", "architecture": a}} for a, d in (x.split("=") for x in sys.argv[1].split())]
+print(json.dumps({"schemaVersion": 2, "manifests": ms}))' "${INDEX_PLATFORMS:-amd64=$ARCH_DIGEST}" > "$d/index.json"
+    tar -C "$d" -cf "$TMP/$1.tar" manifest.json index.json layer.tar.gz
   }
+  DIGEST=sha256:$(printf 'a%.0s' {1..64}) ARCH_DIGEST=sha256:$(printf 'b%.0s' {1..64})
+  ARM_DIGEST=sha256:$(printf 'c%.0s' {1..64})
   mkfix clean true
   mkfix shell 'ln -s busybox usr/bin/sh'
+  INDEX_PLATFORMS="amd64=$ARCH_DIGEST arm64=$ARM_DIGEST" mkfix multi true
   export FIXTURE_TAR="$TMP/clean.tar"
-  DIGEST=sha256:$(printf 'a%.0s' {1..64}) ARCH_DIGEST=sha256:$(printf 'b%.0s' {1..64})
   # stub docker: records every call; `apko lock` writes the --output file, `apko publish` writes --image-refs.
   cat > "$TMP/docker" <<STUB
 #!/usr/bin/env bash
@@ -32,7 +38,7 @@ for ((i = 0; i < \${#args[@]}; i++)); do
     */image.tar) cp "\$FIXTURE_TAR" "\${args[i]}" ;;
     --output) printf '{"contents":{"packages":[%s]}}\n' "\${LOCK_PKGS:-}" > "\${args[i+1]}" ;;
     # like apko: the per-arch image first, the index last
-    --image-refs) for t in \${STUB_REFS-x}; do echo "localhost:5003/img@$ARCH_DIGEST"; echo "localhost:5003/img@$DIGEST"; done > "\${args[i+1]}" ;;
+    --image-refs) for t in \${STUB_REFS-x}; do for a in \${STUB_ARCH_DIGESTS:-$ARCH_DIGEST}; do echo "localhost:5003/img@\$a"; done; echo "localhost:5003/img@$DIGEST"; done > "\${args[i+1]}" ;;
   esac
 done
 exit "\${STUB_RC:-0}"
@@ -80,6 +86,33 @@ STUB
     [ "$status" -ne 0 ]
     [[ $output == *"bad IMAGE_ARCHS"* ]]
   done
+}
+
+@test "platforms: the per-architecture digests of the published index go to <results>/<name>.platforms" {
+  run "$ROOT/scripts/apko-build.sh" percona-valkey
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/results/percona-valkey.platforms")" = "linux/amd64 $ARCH_DIGEST" ]
+  FIXTURE_TAR=$TMP/multi.tar STUB_ARCH_DIGESTS="$ARCH_DIGEST $ARM_DIGEST" IMAGE_ARCHS=x86_64,aarch64 \
+    run "$ROOT/scripts/apko-build.sh" percona-valkey
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TMP/results/percona-valkey.platforms")" = "linux/amd64 $ARCH_DIGEST
+linux/arm64 $ARM_DIGEST" ]
+}
+
+@test "platforms: an image of the tarball that publish did not push fails the build" {
+  FIXTURE_TAR=$TMP/multi.tar IMAGE_ARCHS=x86_64,aarch64 run "$ROOT/scripts/apko-build.sh" percona-valkey
+  [ "$status" -ne 0 ]
+  [[ $output == *"$ARM_DIGEST"*"not among the published"* ]]
+  [ ! -e "$TMP/results/percona-valkey.platforms" ]
+}
+
+@test "multi-arch: a lock file without packages of a requested architecture is refused (relock)" {
+  LOCK_PKGS='{"name":"tzdata","version":"1-r0","architecture":"x86_64","url":"https://x/tzdata.apk"}' \
+    RELOCK=1 run "$ROOT/scripts/apko-build.sh" percona-valkey --no-publish
+  [ "$status" -eq 0 ]
+  IMAGE_ARCHS=x86_64,aarch64 run "$ROOT/scripts/apko-build.sh" percona-valkey --no-publish
+  [ "$status" -ne 0 ]
+  [[ $output == *"no packages for aarch64"*"relock"* ]]
 }
 
 @test "digest of the published index (not the per-arch image) is written to the results dir" {

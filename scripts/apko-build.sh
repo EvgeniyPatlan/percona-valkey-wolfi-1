@@ -10,7 +10,9 @@
 #      A changed dependency of our packages (depends in a melange recipe) is not seen this way: relock after one.
 #   3. apko build -> out/images/<name>/image.tar (docker load) + SBOMs out/images/<name>/sbom-*.spdx.json
 #   4. apko publish -> $REGISTRY (default localhost:5003) with the tags below; the index digest is written to
-#      out/results/<name>.digest (compare runs with `scripts/verify-repro.sh images`).
+#      out/results/<name>.digest (compare runs with `scripts/verify-repro.sh images`), the digest of each architecture's
+#      image to out/results/<name>.platforms ("linux/amd64 sha256:..." lines; scans and signatures are per architecture).
+# IMAGE_ARCHS (default ARCH): x86_64 and/or aarch64, comma-separated; two make a multi-arch image.
 # Tags: percona-valkey:<series>, :<version> (as the official :9.1 / :9.1.5; + :<version>-<BUILD_ID> when set);
 # percona-valkey-bundle the same in its own repository; the distroless image is the percona-valkey repository with a
 # -distroless suffix (9.1-distroless, 9.1.5-distroless). The series with image_latest "true" in its versions.yaml
@@ -127,6 +129,15 @@ if [[ ! -f $lock || ${RELOCK:-} == 1 ]]; then
   run_apko -- lock "$rendered" "${common[@]}" --output "$lock"
 fi
 [[ -s $lock ]] || die "lock file missing or empty: $lock"
+# a lock that pins packages must pin them for every architecture asked for (the committed locks may be x86_64 only)
+missing=$(python3 -I - "$lock" "$archs" <<'PY'
+import json, sys
+pkgs = json.load(open(sys.argv[1])).get("contents", {}).get("packages") or []
+have = {p["architecture"] for p in pkgs if p.get("architecture")}
+print(" ".join(a for a in sys.argv[2].split(",") if have and a not in have))
+PY
+) || die "cannot read $lock"
+[[ -z $missing ]] || die "$lock has no packages for $missing: relock (RELOCK=1, IMAGE_ARCHS=$archs) and commit it"
 # Our own packages are rebuilt in every run and their .PKGINFO records the build-input commit, so their committed
 # checksums go stale with any commit to the build scripts; the Wolfi packages stay pinned as committed.
 python3 -I "$here/lib/apk-lock-refresh.py" "$lock" "$run_lock" || die "cannot refresh $lock"
@@ -169,6 +180,20 @@ if ((publish)); then
   # apko writes the per-arch image refs first and the index (what the tags point at) last
   digest=$(tail -n1 "$refs" | grep -oE '@sha256:[0-9a-f]{64}$' | cut -c2- || true)
   [[ -n $digest ]] || die "no index digest in $refs: $(tail -n1 "$refs")"
+  # the per-architecture images of the index, as the tarball has them; each must be one publish pushed
+  python3 -I - "$out/image.tar" "$refs" > "$results/$name.platforms.tmp" <<'PY' ||
+import json, sys, tarfile
+with tarfile.open(sys.argv[1]) as t:
+    index = json.load(t.extractfile("index.json"))
+refs = open(sys.argv[2]).read().split()
+for m in index["manifests"]:
+    p, d = m.get("platform") or {}, m["digest"]
+    if not any(r.endswith("@" + d) for r in refs):
+        sys.exit(f"{d} ({p.get('os')}/{p.get('architecture')}) of the image tarball is not among the published refs")
+    print(f"{p['os']}/{p['architecture']} {d}")
+PY
+    { rm -f "$results/$name.platforms.tmp"; die "$name: the published images do not match the tarball (see above)"; }
+  mv "$results/$name.platforms.tmp" "$results/$name.platforms"
   printf '%s\n' "$digest" > "$results/$name.digest"
   log_info "published $name: index $digest"
   printf '%s\n' "$digest"

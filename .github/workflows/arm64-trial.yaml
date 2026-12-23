@@ -210,6 +210,12 @@ jobs:
         run: make registry-up images-lock
       - name: Image suites (${{ matrix.arch }})
         run: make test-valkey test-bundle
+      - name: CVE gate, signatures and SBOMs for both architectures
+        if: matrix.arch == 'x86_64'
+        run: |
+          make scan sign verify-sign
+          for f in out/"$SERIES"/results/*.platforms; do echo "== $f"; cat "$f"; done
+          ls out/"$SERIES"/results/cve-*.json
       - name: Digests and lock files
         if: always()
         run: |

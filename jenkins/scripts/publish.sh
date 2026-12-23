@@ -89,13 +89,13 @@ for i in "${images[@]}"; do
   [[ ${DRY_RUN:-0} == 1 ]] && continue
 
   # Nothing unsigned leaves the build host: the source must verify before the copy, the destination after it.
-  verify_signed "$src/$repo@$digest" --allow-http-registry
+  verify_signed_all "$results" "$i" "$src/$repo" "$digest" --allow-http-registry
   ci_tool oras "${TOOL_RUN[@]}" -- copy -r "${oras_http[@]}" "$src/$repo@$digest" "$target:$(IFS=,; echo "${out[*]}")"
   for t in "${out[@]}"; do
     got=$(ci_tool oras "${TOOL_RUN[@]}" -- resolve "${resolve_http[@]}" "$target:$t")
     [[ $got == "$digest" ]] || die "$target:$t resolves to $got, expected $digest"
   done
-  verify_signed "$target@$digest" "${cosign_http[@]}"
+  verify_signed_all "$results" "$i" "$target" "$digest" "${cosign_http[@]}"
   printf '%s\t%s\t%s\t%s\n' "$i" "$target" "$digest" "$(IFS=,; echo "${out[*]}")" >> "$list"
   log_info "$i: published and verified $target@$digest"
 done

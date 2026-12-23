@@ -95,6 +95,18 @@ verify_signed() {
     "$ref" > /dev/null || die "$ref: SBOM attestation does not verify"
 }
 
+# verify_signed_all <results-dir> <image> <repo> <digest> [cosign flags...]: verify_signed of <repo>@<digest> and, for a
+# multi-arch image (<results-dir>/<image>.platforms), of the image of each architecture.
+verify_signed_all() {
+  local results=$1 image=$2 repo=$3 digest=$4 lines d
+  shift 4
+  verify_signed "$repo@$digest" "$@"
+  lines=$(image_platforms "$results" "$image") || exit 1
+  [[ -n $lines ]] || return 0
+  # fd 3: the docker runs in the loop must not read the list
+  while read -r -u 3 _ d; do verify_signed "$repo@$d" "$@"; done 3<<< "$lines"
+}
+
 # read_published <list>: check every line of a published list (publish.sh, promote.sh) and print it back;
 # dies on a missing file, an empty list or a bad line. Line: <image> TAB <registry>/<org>/<repo> TAB <digest> TAB
 # <tag>[,<tag>...], the repository being the image's Docker Hub one (hub_repo); every line in the same registry.

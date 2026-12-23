@@ -127,6 +127,17 @@ STUB
   run grep -q -- "$ROOT/out" "$TMP/calls"; [ "$status" -ne 0 ]
 }
 
+@test "ARCH=aarch64 builds and tests for aarch64; an unknown ARCH is refused" {
+  ARCH=aarch64 run "$ROOT/scripts/melange-build.sh" "${ARGS[@]}"
+  [ "$status" -eq 0 ]
+  grep -q -- "build $TMP/rendered/foo.yaml --arch aarch64" "$TMP/calls"
+  grep -q -- "test $TMP/rendered/foo.yaml foo --arch aarch64" "$TMP/calls"
+  run grep -q -- 'x86_64' "$TMP/calls"; [ "$status" -ne 0 ]
+  ARCH=arm64 run "$ROOT/scripts/melange-build.sh" "${ARGS[@]}"
+  [ "$status" -ne 0 ]
+  [[ $output == *"bad ARCH 'arm64'"* ]]
+}
+
 @test "runs melange test against the built repo after build" {
   run "$ROOT/scripts/melange-build.sh" "${ARGS[@]}"
   [ "$status" -eq 0 ]

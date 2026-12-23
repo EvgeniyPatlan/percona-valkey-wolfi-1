@@ -20,7 +20,7 @@ render:
 lint-recipes: render
 	$(call logged, source scripts/lib/common.sh; \
 	  shopt -s nullglob; n=0; \
-	  for f in $(OUT)/rendered/packages/*.yaml; do n=$$((n+1)); tool melange -- compile "$$f" --arch x86_64 >/dev/null; done; \
+	  for f in $(OUT)/rendered/packages/*.yaml; do n=$$((n+1)); tool melange -- compile "$$f" --arch "$$ARCH" >/dev/null; done; \
 	  for f in $(OUT)/rendered/images/*.yaml; do n=$$((n+1)); tool apko -- show-config "$$f"; done; \
 	  if [ $$n -eq 0 ]; then log_info "lint-recipes: no rendered recipes - nothing to lint"; fi)
 

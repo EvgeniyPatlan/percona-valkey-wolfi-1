@@ -78,7 +78,7 @@ pkg_full_version() {
 if [[ -n $pin_from ]]; then
   full=$(pkg_full_version "$rendered") || die "cannot read package version/epoch from $rendered"
   # in place: the apk's SBOM records the recipe's path, which must stay the reference build's
-  "$here/pin-build-env.sh" "$pin_from/x86_64/$name-$full.apk" "$rendered" "$rendered"
+  "$here/pin-build-env.sh" "$pin_from/$ARCH/$name-$full.apk" "$rendered" "$rendered"
 fi
 
 ws=$ws_root/$name
@@ -129,7 +129,7 @@ for p in "$ws_root" "$repo" "$deps" "$stage" "$rendered" "$APK_PUBKEY" "$cache_d
   if [[ $p == /* && $p != "$PWD"/* ]]; then extra+=(-v "$p:$p"); fi
 done
 
-args=(build "$rendered" --arch x86_64
+args=(build "$rendered" --arch "$ARCH"
   --signing-key "/keys/$APK_KEY_NAME.rsa"
   --keyring-append "$APK_PUBKEY"
   --repository-append "$deps"
@@ -206,7 +206,7 @@ if [[ -r $KEY_DIR/$APK_KEY_NAME.rsa.pub ]] && ! cmp -s "$KEY_DIR/$APK_KEY_NAME.r
   test_keys+=(--keyring-append "/keys/$APK_KEY_NAME.rsa.pub")
 fi
 log_info "testing $name"
-tool melange --privileged "${extra[@]}" -- test "$rendered" "$name" --arch x86_64 \
+tool melange --privileged "${extra[@]}" -- test "$rendered" "$name" --arch "$ARCH" \
   "${test_keys[@]}" --repository-append "$repo" --repository-append "$deps" --source-dir "$stage"
 rm_ws
 rm -rf "$stage"

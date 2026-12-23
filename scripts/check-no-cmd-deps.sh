@@ -25,7 +25,7 @@ done < "$list"
 
 bad=0
 for n in "${names[@]}"; do
-  apk=$repo/x86_64/$n-$ver.apk
+  apk=$repo/${ARCH:-x86_64}/$n-$ver.apk
   if [[ ! -f $apk ]]; then
     echo "CMD-DEP check: $apk not found (listed in $list)" >&2
     bad=1

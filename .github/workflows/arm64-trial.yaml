@@ -1,0 +1,155 @@
+name: arm64 trial
+
+# Trial build of one series for aarch64 on GitHub's arm64 runners: the packages (melange), the images (apko, locked
+# anew for aarch64, nothing committed) and the image suites against the official arm64 images. Signed with throwaway
+# keys made in the run; nothing is pushed anywhere. The server and the modules build in separate jobs (a job may run
+# for 6 hours at most), joined through artifacts; the last job re-indexes the apk repository and builds the images.
+
+on:
+  workflow_dispatch:
+    inputs:
+      series:
+        description: Valkey series
+        type: choice
+        options: ['9.2', '9.1']
+        default: '9.2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-trial-${{ inputs.series }}
+  cancel-in-progress: false
+
+env:
+  SERIES: ${{ inputs.series }}
+  ARCH: aarch64
+  KEY_DIR: /tmp/valkey-wolfi-keys
+  MIN_GB: '5'
+  COSIGN_PASSWORD: ''
+
+jobs:
+  server:
+    name: Server and docker scripts
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost || true
+          df -h .
+      - name: Throwaway keys
+        run: make keys
+      - name: Sources
+        run: make sources git-mirrors
+      - name: Build percona-valkey and percona-valkey-docker-scripts
+        run: make pkg-percona-valkey pkg-percona-valkey-docker-scripts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: keys
+          path: ${{ env.KEY_DIR }}
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apks-server
+          path: out/${{ env.SERIES }}/repo/aarch64/*.apk
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: logs-server
+          path: out/${{ env.SERIES }}/logs
+          retention-days: 7
+
+  modules:
+    name: Modules (${{ matrix.group }})
+    needs: server
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: search
+            packages: percona-valkey-search
+          - group: json-bloom-ldap-audit
+            packages: percona-valkey-json percona-valkey-bloom percona-valkey-ldap percona-valkey-audit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost || true
+          df -h .
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: keys
+          path: ${{ env.KEY_DIR }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apks-server
+          path: out/${{ env.SERIES }}/repo/aarch64
+      - name: Index the server packages
+        run: scripts/reindex-repo.sh
+      - name: Sources
+        run: make sources git-mirrors
+      - name: Build ${{ matrix.packages }}
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: for p in $PACKAGES; do make "pkg-$p"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apks-${{ matrix.group }}
+          path: out/${{ env.SERIES }}/repo/aarch64/*.apk
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: logs-${{ matrix.group }}
+          path: out/${{ env.SERIES }}/logs
+          retention-days: 7
+
+  images:
+    name: Bundle, images and image suites
+    needs: modules
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: keys
+          path: ${{ env.KEY_DIR }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: apks-*
+          merge-multiple: true
+          path: out/${{ env.SERIES }}/repo/aarch64
+      - name: Index every package
+        run: scripts/reindex-repo.sh
+      - name: Sources
+        run: make sources
+      - name: Build percona-valkey-bundle
+        run: make pkg-percona-valkey-bundle
+      - name: Images (locked for aarch64)
+        run: make registry-up images-lock
+      - name: Image suites
+        run: make test-valkey test-bundle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: aarch64-lock-files
+          path: series/${{ env.SERIES }}/images/*.lock.json
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: logs-images
+          path: out/${{ env.SERIES }}/logs
+          retention-days: 7

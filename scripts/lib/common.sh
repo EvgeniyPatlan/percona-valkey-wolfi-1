@@ -20,7 +20,13 @@ SERIES=${SERIES:-9.1}
 SERIES_DIR=${SERIES_DIR:-series/$SERIES}
 OUT=${OUT:-out/$SERIES}
 VERSION_FILE=${VERSION_FILE:-$SERIES_DIR/versions.yaml}
-export SERIES SERIES_DIR OUT VERSION_FILE
+# the architecture of the apks and images (melange and apko --arch; the apk repo's subdirectory)
+ARCH=${ARCH:-x86_64}
+[[ $ARCH =~ ^(x86_64|aarch64)$ ]] || {
+  echo "bad ARCH '$ARCH' (x86_64 or aarch64)" >&2
+  exit 1
+}
+export SERIES SERIES_DIR OUT VERSION_FILE ARCH
 
 # vars_get <file> <key>: value of flat "key: value" YAML; strips quotes/comments.
 vars_get() {

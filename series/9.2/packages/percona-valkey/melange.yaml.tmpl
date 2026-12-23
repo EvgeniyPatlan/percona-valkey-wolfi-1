@@ -87,8 +87,14 @@ pipeline:
       set -eu
       cd valkey-src
       patch -p1 < ../vp-src/rpm/valkey-conf.patch
-      sed -e 's/--with-lg-quantum/--with-lg-page=12 --with-lg-quantum/' -i deps/Makefile
-      grep -q -- '--with-lg-page=12' deps/Makefile
+      # the spec's page size per architecture: 4 KiB (12) on x86_64, 64 KiB (16) on aarch64
+      case "${{build.arch}}" in
+        x86_64) lg=12 ;;
+        aarch64) lg=16 ;;
+        *) echo "no jemalloc page size for ${{build.arch}}" >&2; exit 1 ;;
+      esac
+      sed -e "s/--with-lg-quantum/--with-lg-page=$lg --with-lg-quantum/" -i deps/Makefile
+      grep -q -- "--with-lg-page=$lg" deps/Makefile
       api=$(sed -n -e 's/#define VALKEYMODULE_APIVER_[0-9][0-9]* //p' src/valkeymodule.h)
       if [ "$api" != "@@valkey_modules_abi@@" ]; then
         echo "upstream module API version is now $api, expected @@valkey_modules_abi@@ (valkey_modules_abi)" >&2

@@ -112,7 +112,7 @@ done
 run_apko() {
   tool apko -u "$(id -u):$(id -g)" -e HOME=/tmp -e "SOURCE_DATE_EPOCH=$epoch" "${mounts[@]}" "$@"
 }
-common=(--arch x86_64 --repository-append "$apk_repo" --keyring-append "$APK_PUBKEY" --cache-dir "$cache")
+common=(--arch "$ARCH" --repository-append "$apk_repo" --keyring-append "$APK_PUBKEY" --cache-dir "$cache")
 
 if [[ ! -f $lock && ${RELEASE:-} == 1 && ${RELOCK:-} != 1 ]]; then
   die "RELEASE=1: no committed lock file $lock (create it with RELOCK=1 / make images-lock and commit it)"

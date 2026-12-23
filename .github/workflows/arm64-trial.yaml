@@ -6,6 +6,8 @@ name: arm64 trial
 # for 6 hours at most), joined through artifacts; the last job re-indexes the apk repository and builds the images.
 
 on:
+  push:
+    branches: [arm64-trial]
   workflow_dispatch:
     inputs:
       series:
@@ -18,11 +20,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: arm64-trial-${{ inputs.series }}
+  group: arm64-trial-${{ inputs.series || '9.2' }}
   cancel-in-progress: false
 
 env:
-  SERIES: ${{ inputs.series }}
+  SERIES: ${{ inputs.series || '9.2' }}
   ARCH: aarch64
   KEY_DIR: /tmp/valkey-wolfi-keys
   MIN_GB: '5'

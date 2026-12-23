@@ -71,7 +71,9 @@ if [[ $mode == sign ]]; then
   children=()
   if [[ -n $plines ]]; then
     while read -r p d; do
-      children+=("$d" "$(predicate "$sbom_dir/sbom-$(apk_arch "$p").spdx.json")")
+      # assigned first: a failing $(...) inside an array assignment would not stop the script
+      child_sbom=$(predicate "$sbom_dir/sbom-$(apk_arch "$p").spdx.json")
+      children+=("$d" "$child_sbom")
     done <<< "$plines"
   fi
   [[ $sbom == /* ]] && cosign+=(-v "$(dirname "$sbom"):$(dirname "$sbom"):ro")

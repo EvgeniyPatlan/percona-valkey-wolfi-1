@@ -180,7 +180,10 @@ if ((publish)); then
   # apko writes the per-arch image refs first and the index (what the tags point at) last
   digest=$(tail -n1 "$refs" | grep -oE '@sha256:[0-9a-f]{64}$' | cut -c2- || true)
   [[ -n $digest ]] || die "no index digest in $refs: $(tail -n1 "$refs")"
-  # the per-architecture images of the index, as the tarball has them; each must be one publish pushed
+  # a multi-arch index: its per-architecture images, as the tarball has them; each must be one publish pushed.
+  # A single-architecture image has no .platforms file: it is scanned and signed as before.
+  rm -f "$results/$name.platforms"
+  if [[ $archs == *,* ]]; then
   python3 -I - "$out/image.tar" "$refs" > "$results/$name.platforms.tmp" <<'PY' ||
 import json, sys, tarfile
 with tarfile.open(sys.argv[1]) as t:
@@ -194,6 +197,7 @@ for m in index["manifests"]:
 PY
     { rm -f "$results/$name.platforms.tmp"; die "$name: the published images do not match the tarball (see above)"; }
   mv "$results/$name.platforms.tmp" "$results/$name.platforms"
+  fi
   printf '%s\n' "$digest" > "$results/$name.digest"
   log_info "published $name: index $digest"
   printf '%s\n' "$digest"

@@ -88,10 +88,12 @@ STUB
   done
 }
 
-@test "platforms: the per-architecture digests of the published index go to <results>/<name>.platforms" {
+@test "platforms: the per-architecture digests of a published multi-arch index go to <results>/<name>.platforms" {
+  echo stale > "$TMP/results/percona-valkey.platforms" 2>/dev/null || { mkdir -p "$TMP/results"; echo stale > "$TMP/results/percona-valkey.platforms"; }
   run "$ROOT/scripts/apko-build.sh" percona-valkey
   [ "$status" -eq 0 ]
-  [ "$(cat "$TMP/results/percona-valkey.platforms")" = "linux/amd64 $ARCH_DIGEST" ]
+  # one architecture: no platforms file (scanned and signed as before)
+  [ ! -e "$TMP/results/percona-valkey.platforms" ]
   FIXTURE_TAR=$TMP/multi.tar STUB_ARCH_DIGESTS="$ARCH_DIGEST $ARM_DIGEST" IMAGE_ARCHS=x86_64,aarch64 \
     run "$ROOT/scripts/apko-build.sh" percona-valkey
   [ "$status" -eq 0 ]
